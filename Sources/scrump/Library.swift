@@ -143,7 +143,7 @@ enum Library {
         while true {
             let now = transfer.state
             if let result = now.result { return try result.get() }
-            if Stop.shared.requested { cancel(); throw CancellationError() }
+            if Stop.shared.requested || Task.isCancelled { cancel(); throw CancellationError() }
             if now.idle > patience { cancel(); throw Failure("no data for \(Int(patience)) seconds") }
             progress(now.part)
             try? await Task.sleep(for: .milliseconds(200))

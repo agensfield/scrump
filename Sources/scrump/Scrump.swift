@@ -119,11 +119,13 @@ struct Get: AsyncParsableCommand {
     @Option(name: .customLong("for"), help: ArgumentHelp("Start no new file after this long, such as 45m or 2h.", valueName: "time")) var period: String?
     @Option(help: ArgumentHelp("Stop after downloading about this much, such as 5GB.", valueName: "size")) var maxTotal: String?
     @Option(help: ArgumentHelp("Always leave this much disk space free.", valueName: "size")) var keepFree = "10GB"
+    @Option(help: "Files to download at the same time, 1 to 8.") var jobs = 1
     @Flag(help: "Print one JSON object per finished or failed file.") var json = false
 
     func validate() throws {
         if let period, parseDuration(period) == nil { throw ValidationError("--for needs a time such as 45m or 2h.") }
         for size in [maxTotal, keepFree].compactMap({ $0 }) where parseBytes(size) == nil { throw ValidationError("\(size) is not a size such as 5GB.") }
+        if !(1 ... 8).contains(jobs) { throw ValidationError("--jobs must be from 1 to 8.") }
         if version == .small, choice.kind == .photos { throw ValidationError("--version small only works for videos.") }
     }
 
@@ -142,34 +144,52 @@ struct Get: AsyncParsableCommand {
         let budget = maxTotal.flatMap(parseBytes), reserve = parseBytes(keepFree) ?? 0
         var moved: Int64 = 0, done = 0, failed = 0, reason: String?
 
-        for (n, item) in todo.enumerated() {
-            if Stop.shared.requested { reason = "stopped"; break }
-            if let deadline, Date() >= deadline { reason = "time is up"; break }
-            if let budget, moved >= budget { reason = "reached --max-total"; break }
-            let free = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? .max
-            if free - (item.bytes ?? 0) < reserve { reason = "disk space would drop below \(keepFree)"; break }
+        var waiting = todo[...], active: [String: Int64] = [:], ended = 0
 
-            let began = Date()
-            do {
-                let row = try await fetch(item, into: root) { part in
-                    guard isatty(STDERR_FILENO) == 1 else { return }
-                    FileHandle.standardError.write(Data("\r\u{1B}[K\(n + 1)/\(todo.count)  \(item.resource.originalFilename)  \(Int(part * 100))%".utf8))
+        /// Starts the next file, unless there is a reason to end the session here.
+        func next(_ group: inout ThrowingTaskGroup<(Item, Result<Pulled, Error>, TimeInterval), Error>) throws {
+            guard reason == nil, let item = waiting.first else { return }
+            if Stop.shared.requested { reason = "stopped"; return }
+            if let deadline, Date() >= deadline { reason = "time is up"; return }
+            if let budget, moved >= budget { reason = "reached --max-total"; return }
+            let free = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? .max
+            let claimed = active.values.reduce(item.bytes ?? 0, +)
+            if free - claimed < reserve { reason = "disk space would drop below \(keepFree)"; return }
+            waiting.removeFirst()
+            active[item.id] = item.bytes ?? 0
+            let alone = jobs == 1, position = todo.count - waiting.count
+            group.addTask {
+                let began = Date()
+                do {
+                    let row = try await fetch(item, into: root) { part in
+                        guard alone, isatty(STDERR_FILENO) == 1 else { return }
+                        FileHandle.standardError.write(Data("\r\u{1B}[K\(position)/\(todo.count)  \(item.resource.originalFilename)  \(Int(part * 100))%".utf8))
+                    }
+                    return (item, .success(row), Date().timeIntervalSince(began))
+                } catch { return (item, .failure(error), Date().timeIntervalSince(began)) }
+            }
+        }
+
+        // Only this loop touches the manifest and the totals. The tasks just download.
+        try await withThrowingTaskGroup(of: (Item, Result<Pulled, Error>, TimeInterval).self) { group in
+            for _ in 0 ..< jobs { try next(&group) }
+            while let (item, result, took) = try await group.next() {
+                active[item.id] = nil
+                clearLine()
+                switch result {
+                case let .success(row):
+                    try manifest.add(row)
+                    (moved, done, ended) = (moved + row.bytes, done + 1, ended + 1)
+                    if json { emit(["id": row.id, "file": row.file, "bytes": row.bytes, "original_bytes": item.bytes, "seconds": took]) }
+                    note("\(ended)/\(todo.count)  \(row.file)  \(describe(bytes: row.bytes))  \(describe(bytes: Int64(Double(row.bytes) / max(took, 0.001))))/s")
+                case .failure(is CancellationError):
+                    reason = "stopped"
+                case let .failure(error):
+                    (failed, ended) = (failed + 1, ended + 1)
+                    if json { emit(["id": item.id, "error": "\(error)"]) }
+                    note("\(ended)/\(todo.count)  \(item.resource.originalFilename) failed: \(error)")
                 }
-                try manifest.add(row)
-                moved += row.bytes
-                done += 1
-                let took = Date().timeIntervalSince(began)
-                if json { emit(["id": row.id, "file": row.file, "bytes": row.bytes, "original_bytes": item.bytes, "seconds": took]) }
-                clearLine()
-                note("\(n + 1)/\(todo.count)  \(row.file)  \(describe(bytes: row.bytes))  \(describe(bytes: Int64(Double(row.bytes) / max(took, 0.001))))/s")
-            } catch is CancellationError {
-                reason = "stopped"
-                break
-            } catch {
-                failed += 1
-                clearLine()
-                if json { emit(["id": item.id, "error": "\(error)"]) }
-                note("\(n + 1)/\(todo.count)  \(item.resource.originalFilename) failed: \(error)")
+                try next(&group)
             }
         }
         clearLine()

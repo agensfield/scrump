@@ -8,5 +8,6 @@ identity="${SCRUMP_SIGNING_IDENTITY:--}"
 options=(--force --sign "$identity" --identifier com.agensfield.scrump --entitlements Support/scrump.entitlements)
 [ "$identity" = - ] || options+=(--options runtime --timestamp)
 codesign "${options[@]}" "$binary"
-mkdir -p dist && cp -f "$binary" dist/scrump
+# Swap the file in one step: overwriting a signed program while it runs makes macOS kill it.
+mkdir -p dist && cp "$binary" dist/.scrump.new && mv -f dist/.scrump.new dist/scrump
 echo dist/scrump

@@ -52,6 +52,7 @@ scrump get DIR --ids ids.txt                      # exactly these
 | `--limit` | At most this many items |
 | `--version` | `original`, `edited` or `small` |
 | `--for`, `--max-total` | End the session after a time or an amount |
+| `--jobs` | Files to download at the same time, 1 to 8. One by default |
 | `--keep-free` | Disk space to leave alone, 10 GB by default |
 | `--json` | One JSON object per line on standard output |
 
@@ -59,7 +60,7 @@ scrump get DIR --ids ids.txt                      # exactly these
 
 ## Stopping and continuing
 
-Press Ctrl-C. The file in progress is dropped, finished files stay, and the same command continues from there. `scrump.jsonl` in the folder lists what is finished. A file that was deleted or has changed size is downloaded again.
+Press Ctrl-C. Files in progress are dropped, finished files stay, and the same command continues from there. `scrump.jsonl` in the folder lists what is finished. A file that was deleted or has changed size is downloaded again.
 
 Originals must match the size Photos reports before they get their final name. A download that stalls for two minutes is retried, three attempts in all. If anything still fails, the exit code is 1 and the next run tries it again.
 
@@ -67,7 +68,7 @@ Originals must match the size Photos reports before they get their final name. A
 
 - Live Photos come down as the still picture only.
 - Items in the Hidden album are left out.
-- There is no speed limit setting. Files download one at a time.
+- There is no speed limit setting. `--jobs` is the only control: more files at once use more of your connection.
 - Photos may keep its own copy of what it downloads until it needs the space, so disk use can grow by more than the size of the folder.
 - Slow-motion videos may have no `small` version. They are reported as failed; use `original` for those.
 
